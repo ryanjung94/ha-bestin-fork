@@ -154,6 +154,10 @@ SPEED_INT_LOW = 1
 SPEED_INT_MEDIUM = 2
 SPEED_INT_HIGH = 3
 
+# BESTIN 3.0 환기 풍량: 01 미풍, 02 약풍, 03 강풍 (2026-12-14 캡처)
+# BESTIN 3.0 ventilation speeds: 01 low, 02 medium, 03 high
+V3_FAN_SPEEDS = (SPEED_INT_LOW, SPEED_INT_MEDIUM, SPEED_INT_HIGH)
+
 SPEED_STR_LOW = "low"
 SPEED_STR_MEDIUM = "mid"
 SPEED_STR_HIGH = "high"

@@ -32,6 +32,7 @@ from .const import (
     SPEED_INT_LOW,
     SPEED_INT_MEDIUM,
     SPEED_INT_HIGH,
+    V3_FAN_SPEEDS,
     DeviceProfile,
     DeviceInfo,
 )
@@ -380,16 +381,23 @@ class BestinController:
     ) -> bytearray:
         """Create a packet for fan control"""
         if self.uses_v3("fan", room_id):
-            # 3.0: 월패드가 보낸 실제 명령 02 61 09 21 <순번> 01 00 <01 켜기 / 02 끄기> <체크섬>
-            # (2026-03-30, 04-01). 풍량 명령은 아직 몰라서 만들지 않아요.
-            # 3.0: the wallpad's own power command. The speed command is not
-            # known yet, so it is not built.
-            if sub_type is not None:
-                LOGGER.warning("BESTIN 3.0 ventilation: '%s' is not supported yet", sub_type)
-                return None
+            # 3.0: 월패드가 보낸 실제 명령 (2026-03-30, 04-01, 12-14).
+            # 전원 02 61 09 21 <순번> 01 00 <01 켜기 / 02 끄기> <체크섬>
+            # 풍량 02 61 09 21 <순번> 40 00 <01 미풍 / 02 약풍 / 03 강풍> <체크섬>
+            # 3.0: the wallpad's own power and speed commands.
             packet = self.make_common_packet(0x61, 0x09, 0x21, timestamp)
-            packet[5] = 0x01
-            packet[7] = 0x01 if value else 0x02
+            if sub_type == SERVICE_SET_PERCENTAGE:
+                if value not in V3_FAN_SPEEDS:
+                    LOGGER.warning("BESTIN 3.0 ventilation: unknown speed %r", value)
+                    return None
+                packet[5] = 0x40
+                packet[7] = value
+            elif sub_type is not None:
+                LOGGER.warning("BESTIN 3.0 ventilation: '%s' is not supported", sub_type)
+                return None
+            else:
+                packet[5] = 0x01
+                packet[7] = 0x01 if value else 0x02
             packet[-1] = self.calculate_checksum(packet)
             return packet
         packet = bytearray(
@@ -765,9 +773,8 @@ class BestinController:
         """Ventilation status (02 61 0E 91/A1 …, 14 bytes): True on, False off.
 
         바이트 5 하위 4비트: 1 켜짐, 2 꺼짐. 상위 비트 0x20 은 뜻을 몰라요 (2026-04 부터 늘 켜져 있어요).
-        바이트 6–12 는 켜져 있을 때 01 00 02 00 00 00 00 인데, 풍량 바이트인지는 확인하지 못했어요.
-        Byte 5 low nibble: 1 on, 2 off; bit 0x20 is unknown. Which byte is the
-        fan speed is not confirmed, so speed is not read.
+        바이트 8 은 풍량이에요 (parse_fan_speed_v3).
+        Byte 5 low nibble: 1 on, 2 off; bit 0x20 is unknown. Byte 8 is the speed.
         """
         if len(packet) != 14 or packet[2] != 0x0E or packet[3] not in (0x91, 0xA1):
             return None
@@ -775,6 +782,16 @@ class BestinController:
         if power not in (1, 2):
             return None
         return power == 1
+
+    @staticmethod
+    def parse_fan_speed_v3(packet: bytes) -> int:
+        """Ventilation speed from a 3.0 status frame: 1 미풍, 2 약풍, 3 강풍, 0 unknown/off.
+
+        2026-12-14 월패드에서 미풍 → 약풍 → 강풍 → 약풍으로 바꾸며 캡처해서 확인했어요.
+        Confirmed on 2026-12-14 by changing the speed on the wallpad. Off frames carry 00.
+        """
+        speed = packet[8]
+        return speed if speed in V3_FAN_SPEEDS else 0
 
     @staticmethod
     def parse_light_v3(packet: bytes) -> tuple[int, dict[str, bool]] | None:
@@ -831,10 +848,16 @@ class BestinController:
             self.v3_fan = True
             self._note_v3("fan", packet)
             self.timestamp = packet[4]
-            self.set_device("fan_0", {ATTR_STATE: power})
+            self.set_device("fan_0", {
+                ATTR_STATE: power,
+                WIND_SPEED: self.parse_fan_speed_v3(packet),
+                "speed_list": list(V3_FAN_SPEEDS),
+            })
             return True
         if header == 0x61 and (
-            (length == 9 and command == 0x21) or (length == 22 and command == 0x81)
+            (length == 9 and command == 0x21)
+            or (length == 22 and command == 0x81)
+            or (length == 6 and command == 0x01)
         ):
             # 월패드의 환기 명령, 환기 장치 정보 (뜻 미확인).
             # The wallpad's ventilation command; ventilation device info (unread).
@@ -881,7 +904,11 @@ class BestinController:
             return state is not None and state.get(command_packet[5]) is False
         if header == 0x61:
             power = self.parse_fan_v3(packet)
-            return power is not None and power == (command_packet[7] == 0x01)
+            if power is None:
+                return False
+            if command_packet[5] == 0x40:
+                return power and self.parse_fan_speed_v3(packet) == command_packet[7]
+            return power == (command_packet[7] == 0x01)
         if 0x51 <= header <= 0x5F:
             parsed = self.parse_light_v3(packet)
             if parsed is None:
