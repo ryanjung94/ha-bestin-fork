@@ -1,6 +1,7 @@
 """Offline test: BESTIN 3.0 (IHN-1010I) gas line and light line, replayed from real logs.
 
-The logs in tests/bestin3_logs/ were captured with an EW11 on one home's wallpad in
+The logs are not in the repository. They are read from BESTIN3_LOG_DIR (default
+C:\\Users\\ryanjung\\Desktop\\bestin3-logs) and the test is skipped without them. They were captured with an EW11 on one home's wallpad in
 March-April 2026 (and 10 s on 2026-12-14). What the owner did during each capture is
 written down in that home's notes; the expected states below follow those notes:
 
@@ -29,7 +30,12 @@ import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.join(ROOT, "custom_components", "bestin")
-LOGS = os.path.join(ROOT, "tests", "bestin3_logs")
+# 로그는 저장소에 넣지 않아요. 주인 PC 의 폴더에서 읽고, 없으면 건너뛰어요.
+# The logs are not in the repository: read from the owner's folder, skip if absent.
+LOGS = os.environ.get("BESTIN3_LOG_DIR", r"C:\Users\ryanjung\Desktop\bestin3-logs")
+if not os.path.isdir(LOGS):
+    print(f"SKIP: BESTIN 3.0 log folder not found: {LOGS} (set BESTIN3_LOG_DIR)")
+    sys.exit(0)
 
 
 class _Platform(enum.Enum):
@@ -250,11 +256,11 @@ def replay(name):
 # 1. Framing: every frame in every gas-line log comes out whole, with a good checksum.
 #    (0x61 used to be read as 10 bytes, which broke every 3.0 ventilation frame.)
 EXPECTED_FRAMES = {
-    "2026-03-28_gas-line.txt": 778,
-    "2026-03-30_gas-cooktop.txt": 446,
-    "2026-03-30_fan.txt": 112,
-    "2026-04-01_gas-and-fan.txt": 974,
-    "2026-12-14_live_gas-line.txt": 120,
+    "2026-03-28_gas-line_bestin3.0_log.txt": 778,
+    "2026-03-30_3_gas-cooktop_log_gas.txt": 446,
+    "2026-03-30_4_fan_log.txt": 112,
+    "2026-04-01_2_gas-and-fan_log.txt": 974,
+    "2026-12-14_live_gas-line_10s.txt": 120,
 }
 for name, count in EXPECTED_FRAMES.items():
     packets = asyncio.run(frame(log_bytes(name)))
@@ -262,12 +268,12 @@ for name, count in EXPECTED_FRAMES.items():
     check(f"{name}: frames with a good checksum", len(good), count)
 
 # 2. Gas valve and cooktop. True = open/on.
-_, _, ch, unhandled = replay("2026-03-30_gas-cooktop.txt")
+_, _, ch, unhandled = replay("2026-03-30_3_gas-cooktop_log_gas.txt")
 check("03-30 gas: closed -> open -> closed", ch["bestin_gas_0"], [False, True, False])
 check("03-30 cooktop: off -> on -> off", ch["bestin_cooktop_0"], [False, True, False])
 check("03-30 every frame handled", sorted(unhandled), [])
 
-_, ctrl_0401, ch, unhandled = replay("2026-04-01_gas-and-fan.txt")
+_, ctrl_0401, ch, unhandled = replay("2026-04-01_2_gas-and-fan_log.txt")
 check("04-01 starts closed/off (SmartThings showed it reversed)",
       (ch["bestin_gas_0"][0], ch["bestin_cooktop_0"][0]), (False, False))
 check("04-01 gas: closed -> open -> closed", ch["bestin_gas_0"], [False, True, False])
@@ -275,18 +281,18 @@ check("04-01 cooktop: off -> on -> off", ch["bestin_cooktop_0"], [False, True, F
 check("04-01 ventilation: on -> off -> on", ch["bestin_fan_0"], [True, False, True])
 check("04-01 every frame handled", sorted(unhandled), [])
 
-_, _, ch, unhandled = replay("2026-03-30_fan.txt")
+_, _, ch, unhandled = replay("2026-03-30_4_fan_log.txt")
 check("03-30 ventilation: on -> off -> on (wallpad commands)", ch["bestin_fan_0"], [True, False, True])
 check("03-30 fan log every frame handled", sorted(unhandled), [])
 
-_, ctrl_0328, ch, unhandled = replay("2026-03-28_gas-line.txt")
+_, ctrl_0328, ch, unhandled = replay("2026-03-28_gas-line_bestin3.0_log.txt")
 check("03-28 cooktop switched off by the wallpad", ch["bestin_cooktop_0"], [True, False])
 check("03-28 gas stays closed", ch["bestin_gas_0"], [False])
 # 28/14/12 is the wallpad's heating command (its 28/16/92 reply is read as before); heating
 # is not part of this change.
 check("03-28 only the wallpad's heating command left unhandled", sorted(unhandled), [("28/14/12", "")])
 
-_, ctrl_live, ch, _ = replay("2026-12-14_live_gas-line.txt")
+_, ctrl_live, ch, _ = replay("2026-12-14_live_gas-line_10s.txt")
 check("12-14 live: gas closed, cooktop on, ventilation on",
       (ch["bestin_gas_0"], ch["bestin_cooktop_0"], ch["bestin_fan_0"]), ([False], [True], [True]))
 check("12-14 live: thermostats still parsed",
@@ -298,7 +304,7 @@ check("entities: gas valve and cooktop are switches, ventilation a fan",
 check("3.0 format remembered", (ctrl_live.v3_gas, ctrl_live.v3_fan), (True, True))
 
 # 3. Light line: 02 51 06 11 poll, 02 51 0A 91 reply (5 lights, bit mask).
-_, ctrl_l, ch, unhandled = replay("2026-03-24_light-line_excerpt.txt")
+_, ctrl_l, ch, unhandled = replay("2026-03-24_3_light-line_bestin3.0_log_3.txt")
 check("light line: five lights, all off",
       {k: v for k, v in ch.items()}, {f"bestin_light_1_{i}": [False] for i in range(5)})
 check("light line every frame handled", sorted(unhandled), [])
@@ -325,7 +331,7 @@ check("gas close: same layout, item 01", bytes(gas_close).hex(" ")[:20], "02 31 
 check("gas close checksum", ctrl_0328.verify_checksum(gas_close), True)
 check("gas open is never built", ctrl_0328.make_gas_packet(0x9B, 0, 0, None, True), None)
 
-_, ctrl_fan, _, _ = replay("2026-03-30_fan.txt")
+_, ctrl_fan, _, _ = replay("2026-03-30_4_fan_log.txt")
 check("fan off == wallpad's 02 61 09 21 2d 01 00 02 84",
       bytes(ctrl_fan.make_fan_packet(0x2D, 0, 0, None, False)).hex(" "), "02 61 09 21 2d 01 00 02 84")
 check("fan on == wallpad's 02 61 09 21 43 01 00 01 17",
@@ -434,7 +440,7 @@ check("1.0 gas command unchanged",
       bytes(ctrl_old.make_gas_packet(5, 0, 0, None, False)).hex(" "), "02 31 02 05 00 00 00 00 00 38")
 check("1.0 bus does not switch to the 3.0 format", (ctrl_old.v3_gas, ctrl_old.v3_fan), (False, False))
 ctrl_gen2 = new_controller("Gen2")
-live_gas = [p for p in asyncio.run(frame(log_bytes("2026-12-14_live_gas-line.txt"))) if p[1] == 0x31]
+live_gas = [p for p in asyncio.run(frame(log_bytes("2026-12-14_live_gas-line_10s.txt"))) if p[1] == 0x31]
 for p in live_gas:
     ctrl_gen2.handle_device_packet(bytearray(p))
 check("3.0 parsing only on General buses", (ctrl_gen2.v3_gas, list(ctrl_gen2.devices)), (False, []))
