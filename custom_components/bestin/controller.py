@@ -99,6 +99,15 @@ class BestinController:
     heating_info: dict | None = None
     # last 0xC2 reply (outside temperature, AI mode); None until the first one
     special_function: dict | None = None
+    # BESTIN 3.0 (IHN-1010I 등) 형식을 본 장치. 이 형식을 한 번이라도 보면
+    # 명령도 3.0 형식으로 만들어요. 1.0/2.0 버스에서는 늘 False 예요.
+    # Devices seen talking the BESTIN 3.0 format (IHN-1010I etc.). Once seen,
+    # commands are built in that format too. Always False on 1.0/2.0 buses.
+    v3_gas: bool = False
+    v3_fan: bool = False
+    v3_light_rooms: frozenset = frozenset()
+    # 3.0 장치의 마지막 상태 프레임 (진단용) / last 3.0 status frames (diagnostics)
+    v3_frames: dict | None = None
 
     def __init__(
         self, 
@@ -208,7 +217,19 @@ class BestinController:
         onoff_value = 0x01 if value else 0x00
         onoff_value2 = 0x04 if value else 0x00
         position_flag = 0x80 if value else 0x00
-        
+
+        if self.uses_v3("light", room_id):
+            # 3.0 조명 라인: 02 5<방> 0A 12 <순번> <켜기 01/끄기 00> <조명 비트> 00 00 <체크섬>.
+            # AIO 와 같은 배치지만 다섯째 조명은 0x0A 가 아니라 비트 4 (0x10) 예요.
+            # 0x0A 를 보내면 조명 2 와 4 가 켜졌어요 (2026-03-30 스마트싱스 로그).
+            # 3.0 light line. Same layout as AIO, but the fifth light is bit 4
+            # (0x10), not 0x0A: sending 0x0A turned on lights 2 and 4.
+            packet = self.make_common_packet(0x50 + (room_id & 0x0F), 0x0A, 0x12, timestamp)
+            packet[5] = onoff_value
+            packet[6] = (1 << pos_id) & 0xFF
+            packet[-1] = self.calculate_checksum(packet)
+            return packet
+
         if aio_gateway:
             room_id_conv = 0x50 + room_id
             packet = self.make_common_packet(room_id_conv, 0x0A, 0x12, timestamp)
@@ -301,6 +322,13 @@ class BestinController:
         self, timestamp: int, room_id: int, pos_id: int, sub_type: str, value: bool
     ) -> bytearray:
         """Create a packet for gas control"""
+        if self.uses_v3("gas", room_id):
+            # 3.0: 잠그기만 만들어요. 여는 명령은 만들지 않아요 (가스 안전 관례).
+            # 3.0: close only. No open command is ever built (gas safety convention).
+            if value:
+                LOGGER.warning("Opening the gas valve is not supported; only closing is")
+                return None
+            return self.make_v3_gas_close_packet(timestamp, 0x01)
         # 밸브마다 머리 바이트가 다릅니다. 예전에는 늘 0x31 이라 gas_1 을
         # 잠그면 첫 밸브에 명령이 갔습니다 (laz- 의 포크).
         # Each valve has its own header. It was always 0x31, so closing
@@ -312,6 +340,31 @@ class BestinController:
         packet[-1] = self.calculate_checksum(packet)
         return packet
     
+    def make_cooktop_packet(
+        self, timestamp: int, room_id: int, pos_id: int, sub_type: str, value: bool
+    ) -> bytearray | None:
+        """Create a packet that switches the cooktop off (BESTIN 3.0 only).
+
+        월패드가 보낸 실제 명령 (2026-03-28): 02 31 08 12 9b 02 01 af, 답 02 31 09 92 9b 02 01 00 39,
+        그 뒤 쿡탑 상태가 03 (켜짐) 에서 01 (꺼짐) 로 바뀌었어요. 켜는 명령은 본 적이 없고,
+        가스처럼 끄기만 해요.
+        Real wallpad command (2026-03-28) above; the cooktop then went from 03
+        (on) to 01 (off). No turn-on command was ever seen, so like the gas
+        valve it is off only.
+        """
+        if value:
+            LOGGER.warning("Turning the cooktop on is not supported; only off is")
+            return None
+        return self.make_v3_gas_close_packet(timestamp, 0x02)
+
+    def make_v3_gas_close_packet(self, timestamp: int, item: int) -> bytearray:
+        """02 31 08 12 <seq> <item: 01 gas valve, 02 cooktop> 01 <checksum> (01 = close/off)."""
+        packet = self.make_common_packet(0x31, 0x08, 0x12, timestamp)
+        packet[5] = item
+        packet[6] = 0x01
+        packet[-1] = self.calculate_checksum(packet)
+        return packet
+
     def make_doorlock_packet(
         self, timestamp: int, room_id: int, pos_id: int, sub_type: str, value: bool
     ) -> bytearray:
@@ -326,6 +379,19 @@ class BestinController:
         self, timestamp: int, room_id: int, pos_id: int, sub_type: str, value: bool | int
     ) -> bytearray:
         """Create a packet for fan control"""
+        if self.uses_v3("fan", room_id):
+            # 3.0: 월패드가 보낸 실제 명령 02 61 09 21 <순번> 01 00 <01 켜기 / 02 끄기> <체크섬>
+            # (2026-03-30, 04-01). 풍량 명령은 아직 몰라서 만들지 않아요.
+            # 3.0: the wallpad's own power command. The speed command is not
+            # known yet, so it is not built.
+            if sub_type is not None:
+                LOGGER.warning("BESTIN 3.0 ventilation: '%s' is not supported yet", sub_type)
+                return None
+            packet = self.make_common_packet(0x61, 0x09, 0x21, timestamp)
+            packet[5] = 0x01
+            packet[7] = 0x01 if value else 0x02
+            packet[-1] = self.calculate_checksum(packet)
+            return packet
         packet = bytearray(
             [0x02, 0x61, 0x00, timestamp & 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
         )
@@ -654,7 +720,180 @@ class BestinController:
             ATTR_PRESET_MODE: preset_mode,
         }
         return room_id, fan_state
-    
+
+    # ------------------------------------------------------------------
+    # BESTIN 3.0 (IHN-1010I). 모든 프레임에 길이 바이트가 있어요:
+    # 02 <헤더> <길이> <명령> <순번> <데이터…> <체크섬>. 답의 명령은 요청 | 0x80.
+    # Every 3.0 frame has a length byte; a reply's command is the request's | 0x80.
+    # 표본과 해석: guide/bestin3.md / Samples and reading: guide/bestin3.md
+    # ------------------------------------------------------------------
+
+    def uses_v3(self, device_type: str, room_id: int) -> bool:
+        """Whether commands for this device must use the BESTIN 3.0 format."""
+        if device_type in ("gas", "cooktop"):
+            return self.v3_gas
+        if device_type == "fan":
+            return self.v3_fan
+        if device_type == "light":
+            return room_id in self.v3_light_rooms
+        return False
+
+    @staticmethod
+    def parse_gas_v3(packet: bytes) -> dict[int, bool] | None:
+        """Gas valve and cooktop status (02 31 0D A1 …, 13 bytes).
+
+        02 31 0D A1 <seq> <items> {<id> <state> <00>} x items <checksum>. id 01 = gas valve,
+        02 = cooktop. state 01 = closed/off, 03 = open/on (bit 0x02 = open).
+        예: 02 31 0d a1 dc 02 | 01 01 00 | 02 01 00 | 4f = 가스 잠김, 쿡탑 꺼짐.
+        Returns {id: open}; None when the frame does not have this layout.
+        """
+        if len(packet) < 10 or packet[2] != len(packet) or packet[3] != 0xA1:
+            return None
+        items = packet[5]
+        if not 1 <= items <= 4 or len(packet) != 7 + 3 * items:
+            return None
+        state: dict[int, bool] = {}
+        for index in range(items):
+            item, value = packet[6 + 3 * index], packet[7 + 3 * index]
+            if item != index + 1 or value & 0x01 == 0:
+                return None
+            state[item] = bool(value & 0x02)
+        return state
+
+    @staticmethod
+    def parse_fan_v3(packet: bytes) -> bool | None:
+        """Ventilation status (02 61 0E 91/A1 …, 14 bytes): True on, False off.
+
+        바이트 5 하위 4비트: 1 켜짐, 2 꺼짐. 상위 비트 0x20 은 뜻을 몰라요 (2026-04 부터 늘 켜져 있어요).
+        바이트 6–12 는 켜져 있을 때 01 00 02 00 00 00 00 인데, 풍량 바이트인지는 확인하지 못했어요.
+        Byte 5 low nibble: 1 on, 2 off; bit 0x20 is unknown. Which byte is the
+        fan speed is not confirmed, so speed is not read.
+        """
+        if len(packet) != 14 or packet[2] != 0x0E or packet[3] not in (0x91, 0xA1):
+            return None
+        power = packet[5] & 0x0F
+        if power not in (1, 2):
+            return None
+        return power == 1
+
+    @staticmethod
+    def parse_light_v3(packet: bytes) -> tuple[int, dict[str, bool]] | None:
+        """Light status on the 3.0 light line (02 5<room> 0A 91 …, 10 bytes).
+
+        02 5<방> 0A 91 <순번> <조명 수> <켜진 조명 비트> <02, 뜻 모름> 00 <체크섬>.
+        예: 02 51 0a 91 53 05 00 02 00 9a = 조명 5개 모두 꺼짐.
+        Returns (room, {"0": on, ...}); None when the frame does not have this layout.
+        """
+        if len(packet) != 10 or packet[2] != 0x0A or packet[3] != 0x91:
+            return None
+        if not 0x51 <= packet[1] <= 0x5F:
+            return None
+        count, mask = packet[5], packet[6]
+        if not 1 <= count <= 8 or mask >> count:
+            return None
+        return packet[1] & 0x0F, {str(i): bool(mask & (1 << i)) for i in range(count)}
+
+    def handle_v3_packet(self, packet: bytes) -> bool | None:
+        """Handle a BESTIN 3.0 frame. None when the frame is not a 3.0 frame.
+
+        3.0 은 'General' 로 감지된 버스에서만 읽어요. AIO 와 Gen2 도 0x31 과 0x5X 를
+        쓰므로 그쪽 동작은 바꾸지 않아요.
+        Read only on buses detected as 'General': AIO and Gen2 also use 0x31
+        and 0x5X, and their behaviour must not change.
+        """
+        if self.gateway_type != "General" or len(packet) < 6:
+            return None
+        header, length, command = packet[1], packet[2], packet[3]
+        if length != len(packet):
+            return None
+
+        if header == 0x31 and command == 0xA1:
+            state = self.parse_gas_v3(packet)
+            if state is None:
+                return None
+            self.v3_gas = True
+            self._note_v3("gas", packet)
+            self.timestamp = packet[4]
+            if 1 in state:
+                self.set_device("gas_0", state[1])
+            if 2 in state:
+                self.set_device("cooktop_0", state[2])
+            return True
+        if header == 0x31 and command in (0x12, 0x92) and length in (8, 9):
+            # 가스·쿡탑 명령과 그 답. 상태는 뒤따르는 A1 에서 읽어요.
+            # Gas/cooktop command and its reply; the state comes in the next A1.
+            self.timestamp = packet[4]
+            return True
+        if header == 0x61 and length == 14 and command in (0x91, 0xA1):
+            power = self.parse_fan_v3(packet)
+            if power is None:
+                return None
+            self.v3_fan = True
+            self._note_v3("fan", packet)
+            self.timestamp = packet[4]
+            self.set_device("fan_0", {ATTR_STATE: power})
+            return True
+        if header == 0x61 and (
+            (length == 9 and command == 0x21) or (length == 22 and command == 0x81)
+        ):
+            # 월패드의 환기 명령, 환기 장치 정보 (뜻 미확인).
+            # The wallpad's ventilation command; ventilation device info (unread).
+            if command == 0x81:
+                self._note_v3("fan_info", packet)
+            self.timestamp = packet[4]
+            return True
+        if 0x51 <= header <= 0x5F and length == 10 and command in (0x91, 0x12, 0x92):
+            if command != 0x91:
+                self.timestamp = packet[4]
+                return True
+            parsed = self.parse_light_v3(packet)
+            if parsed is None:
+                return None
+            room_id, lights = parsed
+            self.v3_light_rooms = self.v3_light_rooms | {room_id}
+            self._note_v3(f"light_{room_id}", packet)
+            self.timestamp = packet[4]
+            self.set_device(f"light_{room_id}", lights, is_sub=True)
+            return True
+        return None
+
+    def _note_v3(self, name: str, packet: bytes) -> None:
+        if self.v3_frames is None:
+            self.v3_frames = {}
+        self.v3_frames[name] = bytes(packet).hex(" ")
+
+    def v3_reply_matches(self, packet: bytes, command_packet: bytes) -> bool:
+        """Whether `packet` answers a 3.0 command (same header).
+
+        답 (명령 | 0x80, 같은 순번) 이거나, 상태 프레임이 명령한 상태가 됐으면 받은 것으로 봐요.
+        조명 명령의 답 형식은 아직 못 봐서 상태 프레임이 필요해요.
+        A reply (command | 0x80, same sequence) or a status frame that shows the
+        commanded state counts. The light reply has not been seen, so lights
+        rely on the status frame.
+        """
+        if len(packet) < 6 or packet[1] != command_packet[1]:
+            return False
+        if packet[3] == (command_packet[3] | 0x80) and packet[4] == command_packet[4]:
+            return True
+        header = command_packet[1]
+        if header == 0x31:
+            state = self.parse_gas_v3(packet)
+            return state is not None and state.get(command_packet[5]) is False
+        if header == 0x61:
+            power = self.parse_fan_v3(packet)
+            return power is not None and power == (command_packet[7] == 0x01)
+        if 0x51 <= header <= 0x5F:
+            parsed = self.parse_light_v3(packet)
+            if parsed is None:
+                return False
+            mask = command_packet[6]
+            states = parsed[1]
+            want = bool(command_packet[5])
+            return all(
+                states.get(str(i)) == want for i in range(8) if mask & (1 << i)
+            )
+        return False
+
     def parse_state_general(self, packet: bytearray) -> tuple[dict, int]:
         """Parse general state data from a packet"""
         state_general = {"light": {}, "outlet": {}}
@@ -791,6 +1030,10 @@ class BestinController:
             # 명령을 아직 보내지 않았으면 맞춰 볼 것이 없습니다 (laz- 의 포크).
             # Nothing sent yet, so nothing to match (from laz-'s fork).
             return
+        if queue.get("v3"):
+            if self.v3_reply_matches(packet, command_packet):
+                queue["acknowledgment"] = packet
+            return
         general_gateway = self.gateway_type == "General"
         header_byte = command_packet[1]
 
@@ -814,7 +1057,7 @@ class BestinController:
         packet_maker = getattr(self, f"make_{queue['device_type']}_packet", None)
         if packet_maker is None:
             LOGGER.error("No packet maker for device '%s'", queue["device_type"])
-            return
+            return False
         command_packet = packet_maker(
             queue["timestamp"],
             queue["room_id"],
@@ -823,9 +1066,15 @@ class BestinController:
             queue["value"]
         )
         if command_packet is None:
-            LOGGER.error("No packet maker for device '%s'", queue["device_type"])
-            return
+            # 만드는 함수가 거절했어요 (예: 가스 열기). 보낼 것이 없어요.
+            # The maker refused (e.g. opening the gas valve): nothing to send.
+            LOGGER.warning(
+                "No command sent to '%s' (value %r, %s)",
+                queue["device_type"], queue["value"], queue["sub_type"],
+            )
+            return False
         queue["command_packet"] = command_packet
+        queue["v3"] = self.uses_v3(queue["device_type"], queue["room_id"])
 
         # 다시 보내기는 debug 로만 남겨요. 응답 없는 명령 하나가 최근 로그를
         # 다 채우지 않게요. 성공과 실패 줄에 시도 횟수가 나와요.
@@ -838,6 +1087,7 @@ class BestinController:
         queue["send_retry"] += 1
         queue["timestamp"] += 1
         await self.send_data(queue["command_packet"])
+        return True
 
     def handle_device_packet(self, packet: bytes):
         """Handle a device packet"""
@@ -862,6 +1112,9 @@ class BestinController:
                 return False
             self.set_device(f"cutoff_{parsed[0]}", parsed[1], is_sub=True)
             return True
+        v3_handled = self.handle_v3_packet(packet)
+        if v3_handled is not None:
+            return v3_handled
         command = packet[2] if packet_len == 10 else packet[3]
         room_id = device_state = device_id = None
         
@@ -981,11 +1234,21 @@ class BestinController:
             "packet_types": dict(self.packet_types),
             "recent_packets": list(self.recent_packets),
             "special_function": self.special_function,
+            "bestin3": {
+                "gas": self.v3_gas,
+                "fan": self.v3_fan,
+                "light_rooms": sorted(self.v3_light_rooms),
+                "frames": self.v3_frames,
+            },
         }
     
     async def handle_packet_queue(self, queue: dict):
         """Handle a packet from the queue"""
-        await self.send_packet_queue(queue)
+        if not await self.send_packet_queue(queue):
+            # 보낼 패킷이 없으면 큐에서 빼요. 예전에는 같은 항목을 끝없이 다시 꺼냈어요.
+            # Nothing to send: drop it. The same item used to be retried forever.
+            await self.queue.delete(queue)
+            return
         acknowledgment = queue["acknowledgment"]
         send_retry = queue["send_retry"]
         max_retry = self.entry.options.get("max_send_retry", DEFAULT_MAX_SEND_RETRY)

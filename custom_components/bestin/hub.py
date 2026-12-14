@@ -325,9 +325,19 @@ class ConnectionManager:
                 # Read as a length, 00 got it dropped and a 02 41 80 reply would
                 # be read as 128 bytes. 02 41 06 ... is a real 6-byte packet and
                 # keeps its length byte (seen in #3's diagnostics).
+                # BESTIN 3.0 의 환기 (0x61) 는 길이 바이트가 있어요 (02 61 06 11 …, 02 61 0E 91 …).
+                # 1.0 의 명령 바이트 (00–03, 07, 80 이상) 가 아니면 길이로 읽어요.
+                # 예전에는 0x61 을 늘 10바이트로 읽어 3.0 환기 프레임이 모두 깨졌어요.
+                # BESTIN 3.0 ventilation (0x61) frames carry a length byte. Unless
+                # the byte is a 1.0 command (00-03, 07, 80 and up), read it as the
+                # length. 0x61 used to be framed as 10 bytes always, which broke
+                # every 3.0 ventilation frame.
+                fan_fixed = packet[1] == 0x61 and (
+                    packet[2] in (0x00, 0x01, 0x02, 0x03, 0x07) or packet[2] >= 0x80
+                )
                 if (
                     (packet[1] in (0x31, 0x32, 0x41) and packet[2] in [0x00, 0x01, 0x02, 0x80, 0x81, 0x82])
-                    or packet[1] == 0x61
+                    or fan_fixed
                     or packet[1] == 0x17  # For AIO
                 ):
                     packet_length = self.constant_packet_length
