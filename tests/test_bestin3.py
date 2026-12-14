@@ -14,6 +14,8 @@ written down in that home's notes; the expected states below follow those notes:
   in the log).
 - 2026-03-28_gas-line: the wallpad switches the cooktop off (02 31 08 12 ...).
 - 2026-12-14_live: gas closed, cooktop on, ventilation on.
+- 2026-12-14_fan-speed: ventilation on at 약풍; the owner changed the speed on the
+  wallpad 미풍 -> 약풍 -> 강풍 -> 약풍 (its 02 61 09 21 .. 40 commands are in the log).
 
 Every byte goes through the real framer (hub.py) and the real controller.py.
 Run: python tests/test_bestin3.py
@@ -98,10 +100,16 @@ class _ServiceValidationError(Exception):
         self.translation_key = translation_key
 
 
+class _FanEntityFeature(enum.IntFlag):
+    SET_SPEED = 1
+    PRESET_MODE = 8
+    TURN_OFF = 16
+    TURN_ON = 32
+
+
 for name in (
     "homeassistant",
     "homeassistant.components",
-    "homeassistant.components.fan",
     "homeassistant.config_entries",
     "homeassistant.helpers",
     "homeassistant.helpers.dispatcher",
@@ -111,6 +119,31 @@ for name in (
     "serial_asyncio_fast",
 ):
     _module(name)
+_module(
+    "homeassistant.components.fan",
+    DOMAIN="fan",
+    SERVICE_SET_PERCENTAGE="set_percentage",
+    ATTR_PRESET_MODE="preset_mode",
+    ATTR_PRESET_MODES="preset_modes",
+    FanEntity=_Entity,
+    FanEntityFeature=_FanEntityFeature,
+)
+_module("homeassistant.util")
+
+
+def _to_percentage(items, item):
+    return (items.index(item) + 1) * 100 // len(items)
+
+
+def _from_percentage(items, percentage):
+    for offset, item in enumerate(items, start=1):
+        if percentage <= offset * 100 // len(items):
+            return item
+    return items[-1]
+
+
+_module("homeassistant.util.percentage", ordered_list_item_to_percentage=_to_percentage,
+        percentage_to_ordered_list_item=_from_percentage)
 _module("homeassistant.exceptions", ServiceValidationError=_ServiceValidationError)
 _module("homeassistant.components.switch", DOMAIN="switch", SwitchEntity=_Entity)
 _module(
@@ -167,6 +200,7 @@ _load("until")
 controller = _load("controller")
 hub_module = _load("hub")
 switch = _load("switch")
+fan = _load("fan")
 # The framer logs the end of each replayed log as a socket error.
 logging.disable(logging.ERROR)
 
@@ -253,6 +287,8 @@ def replay(name):
     return packets, ctrl, changes, unhandled
 
 
+FAN_SPEED_LOG = "2026-12-14_fan-speed_capture.txt"
+
 # 1. Framing: every frame in every gas-line log comes out whole, with a good checksum.
 #    (0x61 used to be read as 10 bytes, which broke every 3.0 ventilation frame.)
 EXPECTED_FRAMES = {
@@ -266,6 +302,11 @@ for name, count in EXPECTED_FRAMES.items():
     packets = asyncio.run(frame(log_bytes(name)))
     good = [p for p in packets if new_controller().verify_checksum(p)]
     check(f"{name}: frames with a good checksum", len(good), count)
+# The fan-speed capture (about 7 minutes) is checked as "every frame whole", not a count.
+packets = asyncio.run(frame(log_bytes(FAN_SPEED_LOG)))
+check(f"{FAN_SPEED_LOG}: every frame has a good checksum",
+      (len(packets) > 2000, [p.hex(" ") for p in packets if not new_controller().verify_checksum(p)]),
+      (True, []))
 
 # 2. Gas valve and cooktop. True = open/on.
 _, _, ch, unhandled = replay("2026-03-30_3_gas-cooktop_log_gas.txt")
@@ -303,6 +344,36 @@ check("entities: gas valve and cooktop are switches, ventilation a fan",
       {"bestin_gas_0": "switch", "bestin_cooktop_0": "switch", "bestin_fan_0": "fan"})
 check("3.0 format remembered", (ctrl_live.v3_gas, ctrl_live.v3_fan), (True, True))
 
+# 2b. Ventilation speed (2026-12-14): on at 약풍, then 미풍 -> 약풍 -> 강풍 -> 약풍 on the wallpad.
+def replay_speed(name):
+    packets = asyncio.run(frame(log_bytes(name)))
+    ctrl = new_controller()
+    speeds, unhandled = [], set()
+    for packet in packets:
+        if not ctrl.verify_checksum(packet):
+            unhandled.add(("bad checksum", packet.hex(" ")))
+            continue
+        if not ctrl.handle_device_packet(packet):
+            unhandled.add((f"{packet[1]:02X}/{len(packet)}/{packet[3]:02X}", ""))
+        device = ctrl.devices.get("bestin_fan_0")
+        if device is not None:
+            state = device.info.state
+            now = (state["state"], state["wind_speed"])
+            if not speeds or speeds[-1] != now:
+                speeds.append(now)
+    return ctrl, speeds, unhandled
+
+ctrl_speed, speeds, unhandled = replay_speed(FAN_SPEED_LOG)
+check("12-14 fan speed: 약풍 -> 미풍 -> 약풍 -> 강풍 -> 약풍, on throughout",
+      speeds, [(True, 2), (True, 1), (True, 2), (True, 3), (True, 2)])
+check("12-14 fan speed log every frame handled", sorted(unhandled), [])
+check("12-14 fan speed list", ctrl_speed.devices["bestin_fan_0"].info.state["speed_list"], [1, 2, 3])
+_, ctrl_off, _, _ = replay("2026-03-30_4_fan_log.txt")
+check("03-30 fan log ends on; speed read from byte 8",
+      ctrl_off.devices["bestin_fan_0"].info.state["wind_speed"], 2)
+off_frame = bytes.fromhex("02610ea12d02000000000000 00ed".replace(" ", ""))
+check("off frame: speed 0", controller.BestinController.parse_fan_speed_v3(off_frame), 0)
+
 # 3. Light line: 02 51 06 11 poll, 02 51 0A 91 reply (5 lights, bit mask).
 _, ctrl_l, ch, unhandled = replay("2026-03-24_3_light-line_bestin3.0_log_3.txt")
 check("light line: five lights, all off",
@@ -336,8 +407,14 @@ check("fan off == wallpad's 02 61 09 21 2d 01 00 02 84",
       bytes(ctrl_fan.make_fan_packet(0x2D, 0, 0, None, False)).hex(" "), "02 61 09 21 2d 01 00 02 84")
 check("fan on == wallpad's 02 61 09 21 43 01 00 01 17",
       bytes(ctrl_fan.make_fan_packet(0x43, 0, 0, None, True)).hex(" "), "02 61 09 21 43 01 00 01 17")
-check("fan speed is not built (format unknown)",
-      ctrl_fan.make_fan_packet(0x43, 0, 0, "set_percentage", 2), None)
+for seq, speed, wallpad in ((0x52, 1, "02 61 09 21 52 40 00 01 45"),
+                            (0x61, 2, "02 61 09 21 61 40 00 02 77"),
+                            (0x74, 3, "02 61 09 21 74 40 00 03 65"),
+                            (0x86, 2, "02 61 09 21 86 40 00 02 9c")):
+    check(f"fan speed {speed} == wallpad's {wallpad}",
+          bytes(ctrl_fan.make_fan_packet(seq, 0, 0, "set_percentage", speed)).hex(" "), wallpad)
+check("fan speed outside 1-3 is not built", ctrl_fan.make_fan_packet(0x43, 0, 0, "set_percentage", 4), None)
+check("fan preset is not built on 3.0", ctrl_fan.make_fan_packet(0x43, 0, 0, "preset_mode", True), None)
 
 check("light 3 on == SmartThings' 02 51 0a 12 91 01 04 00 00 e9 (it worked)",
       bytes(ctrl_l.make_light_packet(0x91, 1, 2, None, True)).hex(), "02510a129101040000e9")
@@ -356,6 +433,13 @@ check("cooktop ACK: 02 31 09 92 9b ...", acked(ctrl_0328, bytes.fromhex("0231081
                                                "02310992 9b020100 39".replace(" ", "")), True)
 check("fan ACK: 02 61 0e a1 2d ...", acked(ctrl_fan, bytes.fromhex("02610921 2d010002 84".replace(" ", "")),
                                            "02610ea12d02000000000000 00ed".replace(" ", "")), True)
+check("fan speed ACK: 02 61 0e a1 74 ... 03 (wallpad's reply)",
+      acked(ctrl_fan, bytes.fromhex("0261092174400003 65".replace(" ", "")),
+            "02610ea17401010003000000 00cb".replace(" ", "")), True)
+check("fan speed ACK from a status frame at that speed",
+      acked(ctrl_fan, bytes.fromhex("026109217440000365"), "02610e91760101000300000000 95".replace(" ", "")), True)
+check("no fan speed ACK while the status still shows another speed",
+      acked(ctrl_fan, bytes.fromhex("026109217440000365"), "02610e916501010002000000 00a7".replace(" ", "")), False)
 check("fan ACK not taken from another sequence", acked(ctrl_fan, bytes.fromhex("026109212d01000284"),
                                                        "02610e912e0100000200000000" "00"), False)
 light_on = bytes(ctrl_l.make_light_packet(0x91, 1, 2, None, True))
@@ -366,6 +450,38 @@ off_status = bytearray.fromhex("02510a91920500020000")
 off_status[-1] = ctrl_l.calculate_checksum(off_status)
 check("no light ACK while it still reads off", acked(ctrl_l, light_on, off_status.hex()), False)
 
+
+# 5b. The fan entity on a 3.0 bus: three speeds as percentages.
+async def fan_cases():
+    results = {}
+    for power in (True, False):
+        ctrl = new_controller()
+        ctrl.v3_fan = True
+        ctrl.set_device("fan_0", {"state": power, "wind_speed": 2 if power else 0, "speed_list": [1, 2, 3]})
+        entity = fan.BestinFan(ctrl.devices["bestin_fan_0"], types.SimpleNamespace(api=ctrl))
+        results[power] = entity
+        if power:
+            results["features"] = entity.supported_features
+            results["percentage"] = entity.percentage
+            results["count"] = entity.speed_count
+            for pct in (33, 66, 100):
+                await entity.async_set_percentage(pct)
+        else:
+            results["off percentage"] = entity.percentage
+            await entity.async_set_percentage(100)
+            await entity.async_turn_on(percentage=33)
+    return results
+
+got = asyncio.run(fan_cases())
+check("3.0 fan supports speeds, no presets",
+      (bool(got["features"] & _FanEntityFeature.SET_SPEED), bool(got["features"] & _FanEntityFeature.PRESET_MODE)),
+      (True, False))
+check("3.0 fan 약풍 reads 66 %, 3 speeds", (got["percentage"], got["count"]), (66, 3))
+check("3.0 fan off reads 0 %", got["off percentage"], 0)
+check("3.0 fan on: 33/66/100 % send speeds 1/2/3", got[True].sent,
+      [(None, {"set_percentage": 1}), (None, {"set_percentage": 2}), (None, {"set_percentage": 3})])
+check("3.0 fan off: turn on, then the speed", got[False].sent,
+      [(True, {}), (None, {"set_percentage": 3}), (True, {}), (None, {"set_percentage": 1})])
 
 # 6. A refused command (gas open) leaves the queue instead of being retried forever.
 async def refused():

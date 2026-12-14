@@ -99,6 +99,11 @@ class BestinFan(BestinDevice, FanEntity):
             self._preset_modes = None
 
     @property
+    def _is_v3(self) -> bool:
+        """BESTIN 3.0 local bus (the controller has seen a 3.0 ventilation frame)."""
+        return bool(getattr(self.hub.api, "v3_fan", False))
+
+    @property
     def is_on(self) -> bool:
         """Return true if fan is on."""
         state = self._device_info.state
@@ -137,6 +142,15 @@ class BestinFan(BestinDevice, FanEntity):
         """Set the speed percentage of the fan."""
         if percentage == 0:
             await self.enqueue_command(STATE_OFF if self._version_exists else False)
+        elif self._is_v3:
+            # BESTIN 3.0: 꺼져 있으면 먼저 켜고 풍량을 보내요. 월패드 캡처는 켜진
+            # 상태에서만 풍량을 바꿨어요 (2026-12-14).
+            # BESTIN 3.0: turn on first when off; the wallpad capture only
+            # changed the speed while on.
+            speed = percentage_to_ordered_list_item(self._speed_list, percentage)
+            if self.is_on is False:
+                await self.enqueue_command(True)
+            await self.enqueue_command(set_percentage=speed)
         else:
             percentage = percentage_to_ordered_list_item(self._speed_list, percentage)
             # Smart Home 2.0 은 공식 앱처럼 꺼진 상태에서도 풍량을 그대로 보냅니다.
@@ -172,7 +186,7 @@ class BestinFan(BestinDevice, FanEntity):
         # 를 같이 보냅니다. 버리면 항상 미풍으로 켜집니다 (#13).
         # Smart Home 2.0 only: Matter bridges (SmartThings etc.) send turn_on
         # with a percentage. Dropping it always started the fan at low (#13).
-        if self._is_v2 and percentage is not None and self._speed_list:
+        if (self._is_v2 or self._is_v3) and percentage is not None and self._speed_list:
             await self.async_set_percentage(percentage)
             return
         await self.enqueue_command(STATE_ON if self._version_exists else True)
