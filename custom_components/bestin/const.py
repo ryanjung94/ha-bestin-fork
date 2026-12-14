@@ -7,7 +7,7 @@ from homeassistant.const import Platform
 
 DOMAIN = "bestin"
 NAME = "BESTIN"
-VERSION = "1.5.1"
+VERSION = "1.5.3"
 
 PLATFORMS: list[Platform] = [
     Platform.ALARM_CONTROL_PANEL,

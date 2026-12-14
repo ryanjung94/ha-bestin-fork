@@ -483,6 +483,32 @@ check("3.0 fan on: 33/66/100 % send speeds 1/2/3", got[True].sent,
 check("3.0 fan off: turn on, then the speed", got[False].sent,
       [(True, {}), (None, {"set_percentage": 3}), (True, {}), (None, {"set_percentage": 1})])
 
+# 5c. HA's FanEntity.state_attributes reads preset_mode whenever SET_SPEED is supported
+#     (homeassistant/components/fan/entity.py). v1.5.2 raised KeyError: 'preset_mode' on
+#     the 3.0 state dict, so the ventilation entity could not be added.
+def ha_state_attributes(entity):
+    features = entity.supported_features
+    data = {}
+    if features & _FanEntityFeature.SET_SPEED:
+        data["percentage"] = entity.percentage
+        data["percentage_step"] = 100 / entity.speed_count
+    if features & (_FanEntityFeature.SET_SPEED | _FanEntityFeature.PRESET_MODE):
+        data["preset_mode"] = entity.preset_mode
+    if features & _FanEntityFeature.PRESET_MODE:
+        data["preset_modes"] = entity.preset_modes
+    return data
+
+
+def fan_attributes(ctrl):
+    entity = fan.BestinFan(ctrl.devices["bestin_fan_0"], types.SimpleNamespace(api=ctrl))
+    try:
+        return ha_state_attributes(entity)
+    except Exception as ex:  # noqa: BLE001 - the regression is any exception here
+        return f"{type(ex).__name__}: {ex}"
+
+check("3.0 fan (12-14 capture state): HA state_attributes without error",
+      fan_attributes(ctrl_speed), {"percentage": 66, "percentage_step": 100 / 3, "preset_mode": None})
+
 # 6. A refused command (gas open) leaves the queue instead of being retried forever.
 async def refused():
     ctrl = new_controller()
@@ -550,6 +576,8 @@ ctrl_old.handle_device_packet(fan_reply)
 state = ctrl_old.devices["bestin_fan_0"].info.state
 check("1.0 fan reply still parsed the old way",
       (state["state"], state["wind_speed"], state["preset_mode"]), (True, 3, "natural_ventilation"))
+check("1.0 fan: preset_mode still read from the state",
+      fan_attributes(ctrl_old)["preset_mode"], "natural_ventilation")
 check("1.0 fan command unchanged",
       bytes(ctrl_old.make_fan_packet(5, 0, 0, None, True)).hex(" "), "02 61 01 05 00 01 01 00 00 67")
 check("1.0 gas command unchanged",
