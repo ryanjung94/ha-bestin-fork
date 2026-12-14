@@ -122,7 +122,7 @@ class BestinFan(BestinDevice, FanEntity):
         if not self._speed_list:
             # iparkapp ventil — no speed control, surface on/off as 0/100.
             return 100 if self.is_on else 0
-        speed = self._device_info.state[WIND_SPEED]
+        speed = self._device_info.state.get(WIND_SPEED)
         # 로컬 RS-485 는 꺼진 팬의 속도를 문자열 "off" 가 아닌 숫자 0 으로 보냅니다.
         # 목록에 없는 값이면 ValueError 대신 0 을 돌려줍니다.
         # (pjb5592 님 포크에서 찾은 문제)
@@ -163,7 +163,12 @@ class BestinFan(BestinDevice, FanEntity):
     @property
     def preset_mode(self) -> str:
         """Return the preset mode."""
-        return self._device_info.state[ATTR_PRESET_MODE]
+        # BESTIN 3.0 환기에는 프리셋이 없어요. 풍량이 있으면 HA 가 state_attributes 에서
+        # preset_mode 도 읽으므로 키가 없으면 None 을 돌려줘요 (v1.5.2 에서 엔터티 추가 실패).
+        # BESTIN 3.0 ventilation has no presets, but HA reads preset_mode whenever
+        # SET_SPEED is supported; a missing key failed entity setup in v1.5.2.
+        state = self._device_info.state
+        return state.get(ATTR_PRESET_MODE) if isinstance(state, dict) else None
 
     @property
     def preset_modes(self) -> list:
