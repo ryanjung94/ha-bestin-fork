@@ -364,7 +364,7 @@ def replay_speed(name):
     return ctrl, speeds, unhandled
 
 ctrl_speed, speeds, unhandled = replay_speed(FAN_SPEED_LOG)
-check("12-14 fan speed: 약풍 -> 미풍 -> 약풍 -> 강풍 -> 약풍, on throughout",
+check("12-14 fan speed: 2 -> 1 -> 2 -> 3 -> 2 (low=1, mid=2, high=3), on throughout",
       speeds, [(True, 2), (True, 1), (True, 2), (True, 3), (True, 2)])
 check("12-14 fan speed log every frame handled", sorted(unhandled), [])
 check("12-14 fan speed list", ctrl_speed.devices["bestin_fan_0"].info.state["speed_list"], [1, 2, 3])
@@ -476,7 +476,7 @@ got = asyncio.run(fan_cases())
 check("3.0 fan supports speeds, no presets",
       (bool(got["features"] & _FanEntityFeature.SET_SPEED), bool(got["features"] & _FanEntityFeature.PRESET_MODE)),
       (True, False))
-check("3.0 fan 약풍 reads 66 %, 3 speeds", (got["percentage"], got["count"]), (66, 3))
+check("3.0 fan speed 2 reads 66 %, 3 speeds", (got["percentage"], got["count"]), (66, 3))
 check("3.0 fan off reads 0 %", got["off percentage"], 0)
 check("3.0 fan on: 33/66/100 % send speeds 1/2/3", got[True].sent,
       [(None, {"set_percentage": 1}), (None, {"set_percentage": 2}), (None, {"set_percentage": 3})])
