@@ -7,7 +7,7 @@ from homeassistant.const import Platform
 
 DOMAIN = "bestin"
 NAME = "BESTIN"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 
 PLATFORMS: list[Platform] = [
     Platform.ALARM_CONTROL_PANEL,
@@ -188,7 +188,7 @@ MAIN_DEVICES: list[str] = [
 # 이미 있는 엔티티를 바꾸지 않도록, 나중에 생긴 유형은 여기에만 추가해요.
 # Types attached to the hub device. MAIN_DEVICES also shapes unique_ids (no hash
 # suffix), so types added later go only here to keep existing unique_ids.
-HUB_DEVICE_TYPES: list[str] = [*MAIN_DEVICES]
+HUB_DEVICE_TYPES: list[str] = [*MAIN_DEVICES, "cooktop"]
 
 PLATFORM_SIGNAL_MAP = {
     Platform.BINARY_SENSOR.value: NEW_BINARY_SENSOR,
@@ -247,6 +247,9 @@ DEVICE_PLATFORM_MAP = {
     "electric": Platform.SWITCH.value,
     "electric:standbycut": Platform.SWITCH.value,
     "gas": Platform.SWITCH.value,
+    # BESTIN 3.0 쿡탑 콘센트 (가스 라인 0x31 의 둘째 항목). 끄기만 해요.
+    # BESTIN 3.0 cooktop outlet (second item of 0x31 on the gas line). Off only.
+    "cooktop": Platform.SWITCH.value,
     # 'heatsource' (unit_cnt 를 초과해 응답되던 추가 난방 온도 값) 는 v1.4.11
     # 에서 완전히 제거되었습니다 — 아래 ENERGY_FRIENDLY_LABELS 주석 참고.
     # 'heatsource' (the extra heat reading the wallpad reports past
@@ -301,6 +304,7 @@ FRIENDLY_TYPE_NAMES: dict[str, str] = {
     "temper": "Thermostats",
     "thermostat": "Thermostats",
     "gas": "Gas Valve",
+    "cooktop": "Cooktop",
     "fan": "Ventilation",
     "ventil": "Ventilation",
     "mode": "Away Mode",

@@ -9,10 +9,11 @@ from homeassistant.components.switch import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_ON, STATE_OFF
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CONF_VERSION, NEW_SWITCH
+from .const import CONF_VERSION, DOMAIN, NEW_SWITCH
 from .device import BestinDevice
 from .hub import BestinHub
 
@@ -23,6 +24,7 @@ DEVICE_ICON = {
     "electric": "mdi:power-socket",
     "electric:standbycut": "mdi:power-sleep",
     "gas": "mdi:valve",
+    "cooktop": "mdi:stove",
 }
 
 
@@ -74,8 +76,26 @@ class BestinSwitch(BestinDevice, SwitchEntity):
         """Return true if switch is on."""
         return self._device_info.state
     
+    @property
+    def _close_only(self) -> bool:
+        """BESTIN 3.0 가스밸브와 쿡탑은 잠그기(끄기)만 해요.
+
+        BESTIN 3.0 gas valve and cooktop can only be closed (switched off),
+        as is the convention for gas. 1.0/2.0 RS-485 keeps its old behaviour.
+        """
+        device_type = self._device_info.device_type
+        if device_type == "cooktop":
+            return True
+        return device_type == "gas" and not self._version_exists and bool(
+            getattr(self.hub.api, "v3_gas", False)
+        )
+
     async def async_turn_on(self, **kwargs):
         """Turn on light."""
+        if self._close_only:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="gas_close_only"
+            )
         if self._version_exists:
             if self._device_info.device_type == "gas":
                 await self.enqueue_command("open")

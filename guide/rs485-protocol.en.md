@@ -149,6 +149,8 @@ The poll `D1 … 02` is answered by a 48-byte `82`. Each meter has a 4-byte tota
 
 ## 4. Other gateway shapes
 
+The BESTIN 3.0 (IHN-1010I) gas/cooktop, ventilation and light formats are in [bestin3.md](bestin3.md) (Korean).
+
 The integration also has light and outlet code for the `Gen2` (headers `30`–`3F`) and `AIO` (headers `50`–`5F`, `17`) shapes. They do not appear on this wallpad, so they are not described here; the code (`parse_state_gen2`, `parse_state_aio` in `controller.py`) is the reference.
 
 ## 5. Frame list

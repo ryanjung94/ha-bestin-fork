@@ -94,6 +94,7 @@ for name in (
     "homeassistant.helpers.dispatcher",
     "homeassistant.helpers.entity_platform",
     "homeassistant.helpers.event",
+    "homeassistant.exceptions",
 ):
     _module(name)
 _module(

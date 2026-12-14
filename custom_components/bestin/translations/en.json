@@ -173,6 +173,9 @@
         }
     },
     "exceptions": {
+        "gas_close_only": {
+            "message": "The gas valve and the cooktop can only be closed (switched off) from Home Assistant. To open or switch them on, use the valve or the switch on site."
+        },
         "doorlock_no_remote_unlock": {
             "message": "This door lock can only be locked remotely, like the official app. To open it, enter the passcode or use the handle at the door."
         },
