@@ -1,9 +1,10 @@
 """Offline test: BESTIN 3.0 (IHN-1010I) gas line and light line, replayed from real logs.
 
-The logs are not in the repository. They are read from BESTIN3_LOG_DIR (default
-C:\\Users\\ryanjung\\Desktop\\bestin3-logs) and the test is skipped without them. They were captured with an EW11 on one home's wallpad in
-March-April 2026 (and 10 s on 2026-12-14). What the owner did during each capture is
-written down in that home's notes; the expected states below follow those notes:
+The logs are not in the repository. Set the BESTIN3_LOG_DIR environment variable
+to the log folder; the test is skipped if it is unset or the folder is absent.
+They were captured with an EW11 on one home's wallpad in March-April 2026 (and
+10 s on 2026-12-14). What the owner did during each capture is written down in
+that home's notes; the expected states below follow those notes:
 
 - 2026-03-30_gas-cooktop: gas closed + cooktop off -> gas open, cooktop on (physical
   switches) -> gas closed, cooktop off.
@@ -32,11 +33,12 @@ import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.join(ROOT, "custom_components", "bestin")
-# 로그는 저장소에 넣지 않아요. 주인 PC 의 폴더에서 읽고, 없으면 건너뛰어요.
-# The logs are not in the repository: read from the owner's folder, skip if absent.
-LOGS = os.environ.get("BESTIN3_LOG_DIR", r"C:\Users\ryanjung\Desktop\bestin3-logs")
-if not os.path.isdir(LOGS):
-    print(f"SKIP: BESTIN 3.0 log folder not found: {LOGS} (set BESTIN3_LOG_DIR)")
+# 로그는 저장소에 넣지 않아요. BESTIN3_LOG_DIR 환경변수 폴더에서 읽고, 없으면 건너뛰어요.
+# The logs are not in the repository: read from BESTIN3_LOG_DIR, skip if unset or absent.
+LOGS = os.environ.get("BESTIN3_LOG_DIR", "")
+if not LOGS or not os.path.isdir(LOGS):
+    reason = f"not found: {LOGS}" if LOGS else "not set"
+    print(f"SKIP: BESTIN 3.0 log folder {reason} (set BESTIN3_LOG_DIR)")
     sys.exit(0)
 
 
